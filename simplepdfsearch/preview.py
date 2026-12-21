@@ -6,9 +6,12 @@ of the page and never saved.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import pymupdf
+
+from simplepdfsearch import query
 
 # Keep previews light: never render wider than this, whatever the pane size.
 MAX_RENDER_WIDTH = 2000
@@ -22,11 +25,26 @@ class RenderedPage:
     highlights: int      # number of highlighted matches on this page
 
 
-def search_terms(query: str, phrase: bool) -> list[str]:
-    words = " ".join(query.split())
-    if not words:
+def search_terms(text: str) -> list[str]:
+    """The words/phrases to highlight for a query (excluded -words are left out)."""
+    try:
+        tree = query.parse(text=text)
+    except query.QueryError:
         return []
-    return [words] if phrase else words.split(" ")
+    return [term.text for term in query.positive_terms(node=tree)]
+
+
+def _term_rects(page: pymupdf.Page, term: str, words: list) -> list:
+    if " " in term:
+        # Phrase: let PyMuPDF find it (wildcards can't be used inside phrases here).
+        return page.search_for(term.replace("*", ""), quads=True)
+    pattern = re.compile(query.term_regex(text=term, whole_words=False), re.IGNORECASE)
+    rects = []
+    for x0, y0, x1, y1, word, *_rest in words:
+        bare = word.strip(".,;:!?()[]{}\"'")
+        if bare and pattern.fullmatch(bare):
+            rects.append(pymupdf.Rect(x0, y0, x1, y1).quad)
+    return rects
 
 
 def render_page(path: str, page_index: int, width: int, terms: list[str]) -> RenderedPage:
@@ -40,8 +58,9 @@ def render_page(path: str, page_index: int, width: int, terms: list[str]) -> Ren
         page = doc[page_index]
 
         highlights = 0
+        words = page.get_text("words")
         for term in terms:
-            quads = page.search_for(term, quads=True)
+            quads = _term_rects(page=page, term=term, words=words)
             if quads:
                 annot = page.add_highlight_annot(quads)
                 annot.set_colors(stroke=(1.0, 0.85, 0.0))

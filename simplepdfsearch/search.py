@@ -12,12 +12,7 @@ from typing import Callable, Optional
 
 import pymupdf
 
-from simplepdfsearch import core
-
-MODE_ALL = "All of the words"
-MODE_ANY = "Any of the words"
-MODE_PHRASE = "Exact phrase"
-MODES = (MODE_ALL, MODE_ANY, MODE_PHRASE)
+from simplepdfsearch import core, query
 
 SNIPPET_RADIUS = 70
 
@@ -25,7 +20,6 @@ SNIPPET_RADIUS = 70
 @dataclass
 class SearchOptions:
     query: str
-    mode: str = MODE_ALL
     whole_words: bool = True
     match_case: bool = False
     ocr_missing: bool = True     # OCR scanned PDFs that have no text layer
@@ -41,33 +35,13 @@ class Hit:
     match_count: int
 
 
-def build_patterns(search: SearchOptions) -> list[re.Pattern]:
-    flags = 0 if search.match_case else re.IGNORECASE
-    query = " ".join(search.query.split())
-    if not query:
-        return []
-    terms = [query] if search.mode == MODE_PHRASE else query.split(" ")
-    patterns = []
-    for term in terms:
-        # A phrase matches across any run of whitespace / line breaks.
-        body = r"\s+".join(re.escape(part) for part in term.split(" "))
-        if search.whole_words:
-            body = rf"(?<!\w){body}(?!\w)"
-        patterns.append(re.compile(body, flags))
-    return patterns
-
-
-def match_page(text: str, patterns: list[re.Pattern], mode: str) -> tuple[int, Optional[re.Match]]:
+def match_page(text: str, tree: query.Node) -> tuple[int, Optional[re.Match]]:
     """Returns (number_of_matches, first_match) or (0, None) when the page doesn't qualify."""
-    found = [list(p.finditer(text)) for p in patterns]
-    if mode == MODE_ANY:
-        if not any(found):
-            return 0, None
-    elif not all(found):  # ALL words, or the single phrase pattern
+    matches: list = []
+    if not query.evaluate(node=tree, text=text, matches=matches) or not matches:
         return 0, None
-    all_matches = [m for group in found for m in group]
-    first = min(all_matches, key=lambda m: m.start())
-    return len(all_matches), first
+    first = min(matches, key=lambda m: m.start())
+    return len(matches), first
 
 
 def make_snippet(text: str, match: re.Match) -> str:
@@ -138,16 +112,16 @@ def run_search(folders: list[str],
                on_log: Callable[[str], None] = print,
                on_progress: Callable[[int, int, str], None] = lambda i, n, name: None) -> int:
     """Returns the number of matching pages."""
-    patterns = build_patterns(search=search)
-    if not patterns:
-        on_log("Nothing to search for.")
+    try:
+        tree = query.parse(text=search.query, whole_words=search.whole_words, match_case=search.match_case)
+    except query.QueryError as exc:
+        on_log(str(exc))
         return 0
 
     files = list(core.find_pdfs_in_folders(folders=folders,
                                            include_subfolders=options.include_subfolders,
                                            skip_dir_name=options.output_subfolder_name))
-    on_log(f"Searching {len(files)} PDF file(s) in {len(folders)} folder(s) for: "
-           f"{search.query!r} ({search.mode.lower()})")
+    on_log(f"Searching {len(files)} PDF file(s) in {len(folders)} folder(s) for: {query.describe(node=tree)}")
 
     hit_pages = 0
     hit_files = 0
@@ -172,7 +146,7 @@ def run_search(folders: list[str],
                 file_had_hit = False
                 for page in doc:
                     text = page.get_text("text")
-                    count, first = match_page(text=text, patterns=patterns, mode=search.mode)
+                    count, first = match_page(text=text, tree=tree)
                     if count:
                         hit_pages += 1
                         file_had_hit = True

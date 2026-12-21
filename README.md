@@ -31,10 +31,8 @@ positives. (If you want a standalone .exe anyway, the GitHub workflow in
    folders off the list, select them and click **Remove** or press Delete. The
    list and your option choices are remembered for next time. **Find:** type the
    word(s).
-2. Choose a match type:
-   - **All of the words:** every word must appear on the same page.
-   - **Any of the words:** any one of the words is enough.
-   - **Exact phrase:** the words in that order. Line breaks between them are fine.
+2. Use the search syntax below as needed. Hover over the **?** next to the Find
+   box for a quick reminder; click it to keep the reminder open while you type.
 3. Optional settings are **Whole words only** (on by default, so "acme" won't
    match "Acmeville"), **Match case**, and **Include subfolders**.
 4. Press **Search** or Enter. Results appear as they're found, one row per file,
@@ -43,6 +41,30 @@ positives. (If you want a standalone .exe anyway, the GitHub workflow in
 5. **Double-click** a result to open the PDF at that page in your web browser.
    You can also use **Open in PDF app** (your default viewer, which opens at page 1)
    or **Show in folder**. Right-clicking a result gives the same three choices.
+
+### Search syntax
+
+| You type | Finds pages with |
+|---|---|
+| `acme invoice` | both words. Words in a row must all be present. |
+| `invoice \| receipt` | either word. `invoice OR receipt` (OR in capitals) works too. |
+| `acme -void` | acme, but not void. `-` excludes a word, phrase or group. |
+| `"boat supply"` | the exact phrase. Line breaks inside it are fine. |
+| `invoic*` | invoice, invoices, invoicing... `*` stands for any letters or digits. |
+| `acme (invoice \| bill)` | acme plus either invoice or bill. Parentheses group words. |
+
+How the rules combine:
+
+- **`|` binds tighter than AND,** as in web search engines. So
+  `acme invoice | bill` means acme AND (invoice OR bill). That also applies to
+  exclusions: `-void | paid` means (NOT void) OR paid. Use parentheses when in
+  doubt.
+- **Matching is per page:** all the required words must be on the same page.
+- **Whole words only and Match case** apply to every word in the search.
+- **The log shows how your search was understood,** for example
+  `acme AND (invoice OR bill) AND NOT void`.
+- **Highlighting:** the preview highlights the words you searched for, but not the
+  excluded ones.
 
 ### Previewing a result
 
@@ -176,7 +198,7 @@ The log of the latest run is saved to
 ## Limits
 
 - Password-protected PDFs are skipped.
-- "All of the words" works page by page. Words on different pages of the same
+- Searching works page by page. Words on different pages of the same
   file don't count together.
 - The invisible text uses Helvetica, which covers English and Western European
   characters.

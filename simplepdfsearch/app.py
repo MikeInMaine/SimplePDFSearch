@@ -16,7 +16,7 @@ import tkinter as tk
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
-from simplepdfsearch import core, fileops, preview, search, winfolders
+from simplepdfsearch import core, fileops, preview, query, search, winfolders
 from simplepdfsearch.preview_pane import PreviewPane
 
 
@@ -62,6 +62,75 @@ def show_in_folder(path: str) -> None:
         subprocess.Popen(["xdg-open", os.path.dirname(path)])
 
 
+class HelpTip:
+    """
+    Help text that pops up while the mouse is over `anchor`. Clicking the anchor pins it
+    open (click again, or press Escape, to close it) so it can be read while typing.
+    """
+    DELAY_MS = 350
+
+    def __init__(self, anchor: tk.Widget, text: str):
+        self.anchor = anchor
+        self.text = text
+        self.window: tk.Toplevel | None = None
+        self.pinned = False
+        self.job: str | None = None
+        anchor.bind("<Enter>", self._schedule)
+        anchor.bind("<Leave>", self._leave)
+        anchor.bind("<Button-1>", self._toggle_pin)
+        anchor.winfo_toplevel().bind("<Escape>", lambda _e: self._close_pinned(), add="+")
+
+    def _schedule(self, _event=None):
+        self._cancel()
+        self.job = self.anchor.after(self.DELAY_MS, self.show)
+
+    def _cancel(self):
+        if self.job:
+            self.anchor.after_cancel(self.job)
+            self.job = None
+
+    def _leave(self, _event=None):
+        self._cancel()
+        if not self.pinned:
+            self.hide()
+
+    def _toggle_pin(self, _event=None):
+        if self.pinned:
+            self.pinned = False
+            self.hide()
+        else:
+            self.pinned = True
+            self.show()
+
+    def show(self):
+        if self.window:
+            return
+        self.window = tk.Toplevel(self.anchor)
+        self.window.wm_overrideredirect(True)
+        self.window.attributes("-topmost", True)
+        frame = tk.Frame(self.window, background="#fffbe6", borderwidth=1, relief="solid")
+        frame.pack()
+        tk.Label(frame, text=self.text, justify="left", background="#fffbe6", foreground="#222222",
+                 font=("Consolas", 9), padx=10, pady=8).pack()
+        footer = "Click ? again or press Esc to close" if self.pinned else "Click ? to keep this open"
+        tk.Label(frame, text=footer, background="#fffbe6", foreground="#777777",
+                 font=("Segoe UI", 8), padx=10).pack(anchor="w", pady=(0, 6))
+        self.window.update_idletasks()
+        x = self.anchor.winfo_rootx() + self.anchor.winfo_width() - self.window.winfo_width()
+        y = self.anchor.winfo_rooty() + self.anchor.winfo_height() + 4
+        x = max(min(x, self.anchor.winfo_screenwidth() - self.window.winfo_width() - 8), 0)
+        self.window.geometry(f"+{x}+{y}")
+
+    def _close_pinned(self):
+        self.pinned = False
+        self.hide()
+
+    def hide(self):
+        if self.window:
+            self.window.destroy()
+            self.window = None
+
+
 def make_checkbox_image(master, checked: bool, size: int = 15) -> tk.PhotoImage:
     """A small checkbox drawn pixel by pixel, so it looks the same on every system."""
     image = tk.PhotoImage(master=master, width=size, height=size)
@@ -105,7 +174,6 @@ class App(tk.Tk):
         self.preview_widened_by = 0
 
         self.query_var = tk.StringVar()
-        self.mode_var = tk.StringVar(value=search.MODE_ALL)
         self.whole_words_var = tk.BooleanVar(value=True)
         self.match_case_var = tk.BooleanVar(value=False)
         self.subfolders_var = tk.BooleanVar(value=True)
@@ -178,9 +246,11 @@ class App(tk.Tk):
         self.query_entry = ttk.Entry(row, textvariable=self.query_var)
         self.query_entry.pack(side="left", fill="x", expand=True, padx=6)
         self.query_entry.bind("<Return>", lambda _e: self._start_search())
-        self.mode_combo = ttk.Combobox(row, textvariable=self.mode_var, values=search.MODES,
-                                       state="readonly", width=17)
-        self.mode_combo.pack(side="left")
+        help_label = ttk.Label(row, text=" ? ", relief="raised", cursor="question_arrow",
+                               font=("Segoe UI", 10, "bold"))
+        help_label.pack(side="left")
+        ttk.Label(row, text="Search syntax", foreground="#555555").pack(side="left", padx=(4, 0))
+        self.help_tip = HelpTip(anchor=help_label, text=query.HELP_TEXT)
 
         row = ttk.Frame(root)
         row.pack(fill="x", padx=10)
@@ -600,7 +670,6 @@ class App(tk.Tk):
                        self.remove_folder_button, self.query_entry):
             widget.configure(state=idle)
         self.folder_list.configure(state=idle)
-        self.mode_combo.configure(state="disabled" if running else "readonly")
         self.cancel_button.configure(state="normal" if running else "disabled")
 
     def _append_log(self, line: str):
@@ -694,7 +763,7 @@ class App(tk.Tk):
 
     def _setting_variables(self) -> dict:
         return {
-            "mode": self.mode_var, "whole_words": self.whole_words_var,
+            "whole_words": self.whole_words_var,
             "match_case": self.match_case_var, "subfolders": self.subfolders_var,
             "ocr": self.ocr_var, "output": self.output_var, "backup": self.backup_var,
             "mixed": self.mixed_var, "metadata": self.metadata_var, "reocr": self.reocr_var,
@@ -744,8 +813,10 @@ class App(tk.Tk):
     def _start_search(self):
         if self.worker and self.worker.is_alive():
             return
-        if not self.query_var.get().strip():
-            messagebox.showinfo(title=core.APP_NAME, message="Type the word(s) to look for.")
+        try:
+            query.parse(text=self.query_var.get())
+        except query.QueryError as exc:
+            messagebox.showinfo(title=core.APP_NAME, message=str(exc))
             self.query_entry.focus_set()
             return
         collected = self._collect_options()
@@ -754,13 +825,11 @@ class App(tk.Tk):
         folders, options = collected
         search_options = search.SearchOptions(
             query=self.query_var.get(),
-            mode=self.mode_var.get(),
             whole_words=self.whole_words_var.get(),
             match_case=self.match_case_var.get(),
             ocr_missing=self.ocr_var.get(),
         )
-        self.preview_terms = preview.search_terms(query=search_options.query,
-                                                  phrase=search_options.mode == search.MODE_PHRASE)
+        self.preview_terms = preview.search_terms(text=search_options.query)
         self._launch(target=self._search_work,
                      kwargs={"folders": folders, "options": options, "search_options": search_options})
 
